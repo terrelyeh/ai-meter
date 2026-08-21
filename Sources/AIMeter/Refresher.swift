@@ -16,7 +16,7 @@ final class Refresher {
         headlineMetricID: "sd"                  // 選單列顯示 7 天，不是 5 小時窗
     )
     let codex = SourceBox(
-        title: "Codex", symbol: "terminal.fill",                    // >_ 終端機
+        title: "ChatGPT · Codex", symbol: "terminal.fill",          // >_ 終端機
         brand: Brand(0.31, 0.36, 0.91)          // Codex 藍紫
     )
     let openRouter = SourceBox(

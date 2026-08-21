@@ -104,7 +104,7 @@ struct AppConfig: Codable {
 
         return [
             ("Claude Code", fm.fileExists(atPath: claudePath), claudePath),
-            ("Codex", codex != nil, codex ?? CodexSource.candidatePaths[0]),
+            ("ChatGPT · Codex", codex != nil, codex ?? CodexSource.candidatePaths[0]),
             ("Higgsfield", higgsfield != nil, higgsfield ?? HiggsfieldSource.candidatePaths[0]),
             ("OpenRouter", fm.fileExists(atPath: envPath), envPath),
         ]

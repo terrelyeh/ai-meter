@@ -75,7 +75,7 @@ enum Probe {
     }
 
     private static func probeCodex() async {
-        heading("Codex")
+        heading("ChatGPT · Codex")
         let found = CodexSource.candidatePaths
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? "（找不到）"
         print("  CLI \(found) app-server")

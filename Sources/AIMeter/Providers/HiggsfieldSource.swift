@@ -18,7 +18,21 @@ enum HiggsfieldSource {
         return [
             "/opt/homebrew/bin/higgsfield",
             "/usr/local/bin/higgsfield",
-        ]
+        ] + nvmPaths
+    }
+
+    /// nvm 把每個 node 版本裝進自己的目錄，全域 npm 套件也跟著版本走
+    ///（`~/.nvm/versions/node/<版本>/bin`）。所以升一次 node 或重裝一次 CLI，
+    /// 絕對路徑就換了一個——寫死路徑會在每次升版後再壞一次，
+    /// 而且症狀是「找不到 CLI」，看起來像沒裝，於是被叫去重裝一個明明還在的東西。
+    ///
+    /// 這裡改成掃目錄，版本號由新到舊排序（先試最可能正在用的那一個）。
+    private static var nvmPaths: [String] {
+        let root = "\(NSHomeDirectory())/.nvm/versions/node"
+        guard let versions = try? FileManager.default.contentsOfDirectory(atPath: root) else { return [] }
+        return versions
+            .sorted { $0.compare($1, options: .numeric) == .orderedDescending }
+            .map { "\(root)/\($0)/bin/higgsfield" }
     }
 
     enum Failure: LocalizedError {
@@ -78,7 +92,7 @@ enum HiggsfieldSource {
     ///
     /// 解法：沿著符號連結一層一層走，把每一層所在的目錄都加進 PATH。
     /// npm 安裝的 CLI 幾乎都跟執行它的 node 放在同一個 bin 目錄
-    ///（這台機器上 higgsfield 與 node 都在 ~/.hermes/node/bin）。
+    ///（這台機器上 higgsfield 與 node 都在 ~/.nvm/versions/node/<版本>/bin）。
     private static func searchPath(for executable: String) -> String {
         var dirs: [String] = []
         var current = executable
