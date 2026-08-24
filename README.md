@@ -148,6 +148,11 @@ extension 跑在沙盒裡，要跟主程式共用資料得靠 App Group entitlem
 
 讀不到鏡射檔不是錯誤，只是少了倒數；百分比照常顯示。
 
+鏡射檔只在 session 跑 statusline 時更新，所以隔了一個 5 小時窗沒開過 session，
+裡面的 `resets_at` 就已經過去了——這時倒數那一行不留白，改顯示
+「重置時間待下次 session 更新」。留白會被讀成「這東西壞了」，而它只是在等下一次 session。
+7 天窗的 `resets_at` 在好幾天後，撐得過同樣的空窗，所以這句幾乎只會出現在 5 小時窗那行。
+
 #### 為什麼不算 token
 
 `~/.claude/projects/**/*.jsonl` 有完整 token 紀錄，但那是 771 個檔、1.3 GB，

@@ -70,8 +70,11 @@ enum Probe {
             bad("\(name)：payload 裡沒有 resets_at")
             return
         }
-        let countdown = window.timeUntilReset.map { Refresher.countdown($0) } ?? "已過"
-        ok("\(name) 重置於 \(resetsAt.formatted(date: .abbreviated, time: .shortened))（\(countdown) 後）")
+        // 已經過去的 resets_at 不是壞掉，是鏡射檔還沒被下一次 session 更新。
+        // 原本一律接「後」，過期時會印出「已過 後」。
+        let countdown = window.timeUntilReset.map { "\(Refresher.countdown($0)) 後" }
+            ?? "已過，待下次 session 更新"
+        ok("\(name) 重置於 \(resetsAt.formatted(date: .abbreviated, time: .shortened))（\(countdown)）")
     }
 
     private static func probeCodex() async {

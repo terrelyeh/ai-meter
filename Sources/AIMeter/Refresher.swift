@@ -197,13 +197,13 @@ final class Refresher {
                 Self.remainingMetric(
                     id: "fh", label: "5 小時窗",
                     usedPercent: Double(usage.fiveHour),
-                    detail: Self.resetDetail(mirror?.fiveHour.timeUntilReset),
+                    detail: Self.claudeResetDetail(mirror?.fiveHour.timeUntilReset),
                     warning: 40, critical: 20
                 ),
                 Self.remainingMetric(
                     id: "sd", label: "7 天",
                     usedPercent: Double(usage.sevenDay),
-                    detail: Self.resetDetail(mirror?.sevenDay.timeUntilReset),
+                    detail: Self.claudeResetDetail(mirror?.sevenDay.timeUntilReset),
                     warning: 30, critical: 10
                 ),
             ]
@@ -457,6 +457,16 @@ final class Refresher {
     /// 「2h14m 後重置」。拿不到重置時間就沒有這一行。
     nonisolated static func resetDetail(_ resetsIn: TimeInterval?) -> String? {
         resetsIn.map { "\(countdown($0)) 後重置" }
+    }
+
+    /// Claude 的重置時間來自 statusline 鏡射檔，而那個檔只有在 Claude Code session
+    /// 跑 statusline 時才會更新。隔了一個 5 小時窗沒開過 session，鏡射檔裡的
+    /// resets_at 就已經過去了，倒數整行消失——看起來像壞掉，其實只是等下一次 session。
+    ///
+    /// 所以這裡不留白，直接說在等什麼。Codex 不能共用這句：它的重置時間是
+    /// 每次現撈的，拿不到代表 API 沒給，不是等誰來更新。
+    nonisolated static func claudeResetDetail(_ resetsIn: TimeInterval?) -> String {
+        resetDetail(resetsIn) ?? "重置時間待下次 session 更新"
     }
 
     nonisolated static func countdown(_ interval: TimeInterval) -> String {
