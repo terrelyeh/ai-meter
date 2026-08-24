@@ -1,7 +1,9 @@
 import Foundation
 
 struct HiggsfieldStatus {
-    var credits: Int
+    /// 後端會回小數（實測 3028.12）。宣告成 Int 的話整份 JSON 解不開，
+    /// 而失敗長得跟憑證過期一樣——請不要為了「反正顯示成整數」再改回去。
+    var credits: Double
     var plan: String
     var email: String
 }
@@ -44,7 +46,9 @@ enum HiggsfieldSource {
         /// 跟憑證過期必須分開講——不然使用者會被叫去重登一個根本沒壞的帳號。
         case unreachable
         case commandFailed(status: Int32, output: String)
-        case badOutput
+        /// CLI 正常結束（exit 0）卻吐出解不開的東西——那是輸出格式變了，不是憑證問題。
+        /// 帶上實際輸出，下次格式再變時看訊息就知道變成什麼樣，不用再翻一次原始碼。
+        case badOutput(output: String)
 
         var errorDescription: String? {
             switch self {
@@ -57,8 +61,11 @@ enum HiggsfieldSource {
             case .commandFailed(let status, let output):
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? "CLI 以狀態碼 \(status) 結束" : String(trimmed.prefix(160))
-            case .badOutput:
-                return "CLI 輸出不是預期的 JSON"
+            case .badOutput(let output):
+                let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty
+                    ? "CLI 沒有輸出"
+                    : "CLI 輸出不是預期的 JSON：\(String(trimmed.prefix(120)))"
             }
         }
 
@@ -72,8 +79,12 @@ enum HiggsfieldSource {
                 return "把 node 所在的 bin 目錄加進 PATH，或重裝 CLI 讓它與 node 同目錄"
             case .unreachable:
                 return nil          // 自己會好，不要叫人去做任何事
-            case .commandFailed, .badOutput:
+            case .commandFailed:
                 return "憑證可能過期了，跑 higgsfield auth login"
+            case .badOutput:
+                // 這裡曾經也叫人去重登。但 exit 0 代表 CLI 跟後端談成了，
+                // 憑證是好的——把人送去 auth login 只會浪費一輪。
+                return "CLI 的輸出格式變了，需要更新這支工具"
             }
         }
 
@@ -130,7 +141,7 @@ enum HiggsfieldSource {
     ]
 
     private struct Payload: Decodable {
-        var credits: Int
+        var credits: Double
         var email: String
         var subscription_plan_type: String
     }
@@ -188,7 +199,7 @@ enum HiggsfieldSource {
             throw Failure.commandFailed(status: process.terminationStatus, output: combined)
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: outData) else {
-            throw Failure.badOutput
+            throw Failure.badOutput(output: String(data: outData, encoding: .utf8) ?? "")
         }
 
         return HiggsfieldStatus(

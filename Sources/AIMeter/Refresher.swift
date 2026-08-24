@@ -297,9 +297,9 @@ final class Refresher {
             let metric = Metric(
                 id: "credits",
                 label: "Credits",
-                value: Self.integer(status.credits),
+                value: Self.integer(Int(status.credits.rounded())),   // 小數點對決策沒有意義
                 fraction: nil,
-                alert: level(remaining: Double(status.credits), warning: 1500, critical: 500)
+                alert: level(remaining: status.credits, warning: 1500, critical: 500)
             )
             higgsfield.succeeded(metrics: [metric], note: "\(status.plan) 方案 · \(status.email)")
         } catch {
