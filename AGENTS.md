@@ -77,8 +77,12 @@ sw_vers -productVersion   # 需要 14 以上
 | `User not found.` | OpenRouter 金鑰錯誤或不是 management key | 跟使用者確認金鑰種類 |
 | 找不到 higgsfield CLI | 沒裝 | `npm i -g @higgsfield/cli`，或在面板的「顯示項目」把它關掉 |
 | Higgsfield 服務暫時無回應 | 上游抖動，非認證問題 | 已自動重試 3 次。稍後再跑一次 probe |
+| 這個帳號還沒登入 | 該帳號的憑證檔不存在 | 請使用者跑 probe 印出的那行指令（環境變數要一起帶，否則會蓋掉預設帳號） |
+| 這個帳號還沒選 workspace | 登入後還沒選 | 照 probe 印的指令 list 再 set |
+| 還沒有這個帳號的用量資料 | 設定檔有列，但該 Claude 帳號還沒跑過 statusline | 請使用者用那個帳號在終端機開一次 Claude Code |
 | codex app-server 沒有回應 | ChatGPT App 未登入 | 請使用者開 ChatGPT App 確認登入狀態 |
-| 找不到 ChatGPT.app 裡的 codex | 沒裝 ChatGPT 桌面 App | 在面板的「顯示項目」把它關掉 |
+| 找不到 ChatGPT.app | 沒裝 ChatGPT 桌面 App | 在面板的「顯示項目」把它關掉 |
+| ChatGPT.app 裡的 codex 不在已知的位置 | App 改版搬了位置 | 在 App 裡找到新位置，加進 `CodexSource.candidatePaths` |
 
 ## 守則
 

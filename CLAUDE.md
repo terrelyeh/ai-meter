@@ -1,6 +1,6 @@
 # CLAUDE.md — 開發備忘錄
 
-> Last updated: 2026-08-18
+> Last updated: 2026-12-19
 
 這份是給**接手改程式碼**的 AI 看的。另外兩份文件職責不同，不要混：
 
@@ -123,9 +123,11 @@ AIMETER_HIGGSFIELD_BIN=/tmp/fake ./.build/release/AIMeter --probe
 - **找同事實測安裝**：讓對方的 AI 讀 `AGENTS.md` 自己裝一次。那是唯一能驗證
   runbook 夠不夠用的方法，目前還沒有人跑過。
 - **卡片排序**（使用者問過，暫時擱置）：讓面板裡四張卡可以重排。
-- **多帳號**（使用者問過，決定等真的有第二個帳號再做）：OpenRouter 本來就多帳號；
-  Claude 可靠 `plan-usage-history.json` 的 `org` 欄位分列（目前只有一個 org，
-  沒有真實資料可驗證）；Codex 難做，`~/.codex/auth.json` 只存一組登入。
+- **多帳號**：OpenRouter、Claude Code、Higgsfield 都已支援（2026-12）。Codex 還沒做，
+  `~/.codex/auth.json` 只存一組登入。
+- **功能候選**（2026-12 提給使用者，還沒決定）：用完時間預估、低額度通知、
+  Codex 免費重置到期提醒（`account/rateLimits/read` 的 `rateLimitResetCredits` 有資料，
+  只能顯示，絕不能呼叫 consume）、Higgsfield 花費明細（`account transactions --json`）。
 - **git 歷史含內部命名**：前七個 commit 的原始碼註解裡有三個 EnGenius 內部 key
   名稱。使用者已決定不改寫歷史，知道就好。
 
@@ -151,6 +153,13 @@ AIMETER_HIGGSFIELD_BIN=/tmp/fake ./.build/release/AIMeter --probe
 目前這個帳號終身總花費 $31.83、365 天窗合計 $31.84——幾乎完全吻合，還沒到那一天。
 
 ## Common Pitfalls
+
+- **並行工作不要回傳 `(index, result)` 再靠 index 配對。** Swift 6.4.4 的 release 最佳化
+  會讓 index 錯掉，兩個帳號的餘額隨機對調；debug 版正常，所以**多帳號的改動一定要用
+  release 版驗證**。現在的寫法是把帳號跟它的 Task 成對留在外面（`HiggsfieldSource.fetchAll`）。
+- **`AppConfig` 加欄位一定要能讀舊設定檔**（自己寫 `init(from:)` + `decodeIfPresent`）。
+  自動合成的 decoder 缺一個欄位就整份失敗、退回預設值，其他來源的帳號清單會跟著消失。
+- **用量檔要帶身分**，不能從它所在的資料夾推斷是哪個帳號（理由見 README 的 Claude 多帳號）。
 
 - **statusline payload 的型別會變，不要用嚴格 decode 去接。** 實測
   `used_percentage` 從整數變成 `28.999999999999996`；原本宣告成 `Int` 導致整份

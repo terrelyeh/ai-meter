@@ -59,12 +59,26 @@ final class Refresher {
     /// 停用不只是不顯示——連輪詢迴圈都會被拆掉，所以真的不會再發請求。
     func setEnabled(_ enabled: Bool, for kind: SourceKind) {
         guard config.enabled(kind) != enabled else { return }
+        // 檔案可能剛被手動改過，先讀進來再寫，才不會把使用者的修改蓋掉。
+        // 檔案存在卻讀不懂時只改記憶體裡的，絕不覆寫。
+        let writable = reloadConfig() || !AppConfig.fileExists
         config.setEnabled(enabled, for: kind)
-        do { try config.save() } catch {
-            NSLog("[AIMeter] 寫入設定失敗: \(error)")
+        if writable {
+            do { try config.save() } catch {
+                NSLog("[AIMeter] 寫入設定失敗: \(error)")
+            }
         }
         pause()
         resume()
+    }
+
+    /// 重讀設定檔。讀不懂就沿用目前的設定並回報 false。
+    @discardableResult
+    private func reloadConfig() -> Bool {
+        guard let fresh = try? AppConfig.loadStrict() else { return false }
+        config = fresh
+        config.apply()
+        return true
     }
 
     private var config: AppConfig
@@ -159,10 +173,13 @@ final class Refresher {
 
     // MARK: 取數時機
 
+    ///
+    /// 順便重讀設定檔，這樣改完帳號名稱按一下重新整理就生效，不用重開 app。
+    /// 重排迴圈時每個來源都會先跑一次，所以不必另外抓。
     func refreshNow() {
-        for kind in SourceKind.allCases where config.enabled(kind) {
-            Task { await refresh(kind) }
-        }
+        reloadConfig()
+        pause()
+        resume()
     }
 
     /// 面板打開的那一刻——這才是使用者真正在看的時候，值得花成本。
@@ -188,42 +205,65 @@ final class Refresher {
 
     private func refreshClaude() async {
         claude.beginRefresh()
-        do {
-            let usage = try ClaudeCodeSource.read()
-            // 重置時間只有 statusline 鏡射檔有；沒有的話就只是少了倒數，不影響百分比。
-            let mirror = ClaudeRateLimitMirror.read()
+        let accounts = ClaudeCodeSource.readAll()
+        if accounts.count == 1, case .failure(let error) = accounts[0].result {
+            claude.failed(error)
+            return
+        }
 
-            var metrics = [
-                Self.remainingMetric(
-                    id: "fh", label: "5 小時窗",
-                    usedPercent: Double(usage.fiveHour),
-                    detail: Self.claudeResetDetail(mirror?.fiveHour.timeUntilReset),
-                    warning: 40, critical: 20
-                ),
-                Self.remainingMetric(
-                    id: "sd", label: "7 天",
-                    usedPercent: Double(usage.sevenDay),
-                    detail: Self.claudeResetDetail(mirror?.sevenDay.timeUntilReset),
-                    warning: 30, critical: 10
-                ),
-            ]
-            if let extra = usage.extraUsage, extra > 0 {
-                metrics.append(
-                    Metric(
-                        id: "xu",
-                        label: "超額",
+        var metrics: [Metric] = []
+        var note: String?
+        for (index, account) in accounts.enumerated() {
+            // 選單列固定顯示第一個帳號的 7 天，所以它的 id 不加前綴（headlineMetricID）。
+            let prefix = index == 0 ? "" : "\(account.id)/"
+            let name = account.label.map { "\($0) · " } ?? ""
+
+            switch account.result {
+            case .success(let usage):
+                // 舊數字不能當現況用，但只標在過期的那個帳號上。
+                let age = usage.isStale ? "\(Self.relative(usage.age))前的資料" : nil
+                func row(_ id: String, _ label: String, _ window: RateLimitWindow,
+                         _ warning: Double, _ critical: Double) {
+                    // 沒回報的視窗就不畫——硬畫成 0% 會被讀成「完全沒用」。
+                    guard let used = window.usedPercentage else { return }
+                    if usage.isOutdated(window) {
+                        metrics.append(Metric(
+                            id: prefix + id, label: name + label,
+                            detail: "額度已重置，待下次 session 更新", value: "—", fraction: nil
+                        ))
+                        return
+                    }
+                    let reset = Self.claudeResetDetail(window.timeUntilReset)
+                    metrics.append(Self.remainingMetric(
+                        id: prefix + id, label: name + label, usedPercent: used,
+                        detail: accounts.count > 1
+                            ? [reset, age].compactMap { $0 }.joined(separator: " · ") : reset,
+                        warning: warning, critical: critical
+                    ))
+                }
+                row("fh", "5 小時窗", usage.fiveHour, 40, 20)
+                row("sd", "7 天", usage.sevenDay, 30, 10)
+                if let extra = usage.extraUsage, extra > 0 {
+                    metrics.append(Metric(
+                        id: prefix + "xu", label: name + "超額",
                         value: "已用 \(extra)%",     // 超額沒有「剩餘」可言
                         fraction: Double(extra) / 100,
                         alert: .warning
-                    )
-                )
+                    ))
+                }
+                if accounts.count == 1, usage.isStale {
+                    note = "資料已 \(Self.relative(usage.age)) 未更新（Claude.app 沒在跑？）"
+                }
+            case .failure(let error):
+                let hint = (error as? ClaudeCodeSource.Failure)?.hint
+                metrics.append(Metric(
+                    id: prefix + "sd", label: account.label ?? "Claude",
+                    detail: [error.localizedDescription, hint].compactMap { $0 }.joined(separator: "\n"),
+                    value: "—", fraction: nil
+                ))
             }
-            // 這個檔只在 Claude 桌面 App 跑著的時候才更新，舊數字不能當現況用。
-            let note = usage.isStale ? "資料已 \(Self.relative(usage.age)) 未更新（Claude.app 沒在跑？）" : nil
-            claude.succeeded(metrics: metrics, note: note)
-        } catch {
-            claude.failed(error)
         }
+        claude.succeeded(metrics: metrics, note: note)
     }
 
     private func refreshCodex() async {
@@ -290,21 +330,61 @@ final class Refresher {
         openRouter.succeeded(metrics: metrics, note: nil)
     }
 
+    /// 各帳號上次成功的那一列。一個帳號抖動時沿用舊數字，不要讓它變空白。
+    private var higgsfieldLastGood: [String: (metric: Metric, at: Date)] = [:]
+
     private func refreshHiggsfield() async {
         higgsfield.beginRefresh()
-        do {
-            let status = try await HiggsfieldSource.fetch()
-            let metric = Metric(
-                id: "credits",
-                label: "Credits",
-                value: Self.integer(Int(status.credits.rounded())),   // 小數點對決策沒有意義
-                fraction: nil,
-                alert: level(remaining: status.credits, warning: 1500, critical: 500)
-            )
-            higgsfield.succeeded(metrics: [metric], note: "\(status.plan) 方案 · \(status.email)")
-        } catch {
-            higgsfield.failed(error)
+        let results = await HiggsfieldSource.fetchAll()
+        let multiple = results.count > 1
+
+        // 全部都因為同一個原因失敗（CLI 沒裝、網路斷了）才算整格失敗；
+        // 原因不同就要逐列講，否則只看得到第一個帳號的問題。
+        let errors = results.compactMap { $0.result.failureError }
+        if errors.count == results.count, let first = errors.first,
+           Set(errors.map(\.localizedDescription)).count == 1 {
+            higgsfield.failed(first)
+            return
         }
+
+        var note: String?
+        let metrics = results.enumerated().map { index, entry -> Metric in
+            let account = entry.account
+            let id = "credits/\(index)/\(account.label)"
+            switch entry.result {
+            case .success(let status):
+                let who = "\(status.plan) 方案 · \(status.email)"
+                let metric = Metric(
+                    id: id,
+                    style: multiple ? .group : .row,
+                    label: account.label,
+                    detail: multiple ? who : nil,
+                    value: Self.integer(Int(status.credits.rounded())),   // 小數點對決策沒有意義
+                    fraction: nil,
+                    alert: level(
+                        remaining: status.credits,
+                        warning: account.warning ?? 1500,
+                        critical: account.critical ?? 500
+                    )
+                )
+                if !multiple { note = who }
+                higgsfieldLastGood[id] = (metric, Date())
+                return metric
+            case .failure(let error):
+                let hint = (error as? HiggsfieldSource.Failure)?.hint
+                let reason = [error.localizedDescription, hint].compactMap { $0 }.joined(separator: "\n")
+                if let last = higgsfieldLastGood[id] {
+                    var stale = last.metric
+                    stale.detail = "\(reason)\n顯示的是 \(last.at.formatted(date: .omitted, time: .shortened)) 的資料"
+                    return stale
+                }
+                return Metric(
+                    id: id, style: .group, label: account.label, detail: reason,
+                    value: "讀取失敗", fraction: nil, alert: .warning
+                )
+            }
+        }
+        higgsfield.succeeded(metrics: metrics, note: note)
     }
 
     /// 每把 key 的用量對照它自己設的上限。

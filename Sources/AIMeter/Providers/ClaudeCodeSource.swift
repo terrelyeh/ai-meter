@@ -10,14 +10,20 @@ import Foundation
 /// 加上依 message.id 去重（同一次回應會重複寫約 3.2 倍），換來的只是花費推估，
 /// 而訂閱制真正可行動的數字是這裡的百分比。
 struct ClaudeUsage {
-    var fiveHour: Int
-    var sevenDay: Int
+    var fiveHour: RateLimitWindow
+    var sevenDay: RateLimitWindow
     var extraUsage: Int?
     var sampledAt: Date
 
     /// 這個檔只在 Claude 桌面 App 執行時才更新，所以「檔案有讀到」不等於「數字是現在的」。
     var age: TimeInterval { Date().timeIntervalSince(sampledAt) }
     var isStale: Bool { age > 15 * 60 }
+
+    /// 取樣之後額度已經重置過了：手上的百分比屬於上一個視窗，不能再當現況顯示。
+    func isOutdated(_ window: RateLimitWindow) -> Bool {
+        guard let resetsAt = window.resetsAt else { return false }
+        return resetsAt <= Date() && sampledAt < resetsAt
+    }
 }
 
 enum ClaudeCodeSource {
@@ -32,6 +38,7 @@ enum ClaudeCodeSource {
         case missingFile
         case malformed
         case empty
+        case noSnapshot
 
         var errorDescription: String? {
             switch self {
@@ -41,6 +48,8 @@ enum ClaudeCodeSource {
                 return "plan-usage-history.json 格式不符預期"
             case .empty:
                 return "檔案裡沒有任何用量樣本"
+            case .noSnapshot:
+                return "還沒有這個帳號的用量資料"
             }
         }
 
@@ -54,6 +63,8 @@ enum ClaudeCodeSource {
                 return "可能是 Claude.app 改了格式，需要更新這支工具"
             case .empty:
                 return nil
+            case .noSnapshot:
+                return "在終端機用這個帳號開 Claude Code 講一句話就會出現"
             }
         }
     }
@@ -66,6 +77,7 @@ enum ClaudeCodeSource {
                 var xu: Int?
             }
             var t: Double
+            var org: String?
             var u: Usage
         }
         var samples: [Sample]
@@ -73,14 +85,15 @@ enum ClaudeCodeSource {
 
     /// 只在檔案 mtime 變動時重新解析——檔案 412 KB、每 5 分鐘才多一筆，
     /// 每 60 秒重解一次是白費力氣。
-    private static var cache: (mtime: Date, usage: ClaudeUsage)?
+    private static var cache: (mtime: Date, byOrg: [String: ClaudeUsage])?
 
-    static func read() throws -> ClaudeUsage {
+    /// 每個 org 最新的一筆樣本。這個檔只有桌面 App 登入過的帳號。
+    static func historyByOrg() throws -> [String: ClaudeUsage] {
         let attrs = try? FileManager.default.attributesOfItem(atPath: path.path(percentEncoded: false))
         guard let attrs, let mtime = attrs[.modificationDate] as? Date else {
             throw Failure.missingFile
         }
-        if let cache, cache.mtime == mtime { return cache.usage }
+        if let cache, cache.mtime == mtime { return cache.byOrg }
 
         guard let data = try? Data(contentsOf: path),
               let payload = try? JSONDecoder().decode(Payload.self, from: data)
@@ -88,16 +101,30 @@ enum ClaudeCodeSource {
             throw Failure.malformed
         }
 
-        // 理論上是時序寫入的，但拿最大的 t 比拿最後一筆穩。
-        guard let latest = payload.samples.max(by: { $0.t < $1.t }) else { throw Failure.empty }
+        var byOrg: [String: ClaudeUsage] = [:]
+        for sample in payload.samples {
+            let org = sample.org ?? ""
+            let sampledAt = Date(timeIntervalSince1970: sample.t / 1000)
+            // 理論上是時序寫入的，但拿最大的 t 比拿最後一筆穩。
+            if let seen = byOrg[org], seen.sampledAt >= sampledAt { continue }
+            byOrg[org] = ClaudeUsage(
+                fiveHour: RateLimitWindow(usedPercentage: Double(sample.u.fh ?? 0)),
+                sevenDay: RateLimitWindow(usedPercentage: Double(sample.u.sd ?? 0)),
+                extraUsage: sample.u.xu,
+                sampledAt: sampledAt
+            )
+        }
+        cache = (mtime, byOrg)
+        return byOrg
+    }
 
-        let usage = ClaudeUsage(
-            fiveHour: latest.u.fh ?? 0,
-            sevenDay: latest.u.sd ?? 0,
-            extraUsage: latest.u.xu,
-            sampledAt: Date(timeIntervalSince1970: latest.t / 1000)
-        )
-        cache = (mtime, usage)
+    /// 沒有帳號快照時的讀法：歷史檔最新一筆的百分比，加上共用鏡射檔的重置時間。
+    static func readLegacy() throws -> ClaudeUsage {
+        guard var usage = try historyByOrg().values.max(by: { $0.sampledAt < $1.sampledAt })
+        else { throw Failure.empty }
+        let mirror = ClaudeRateLimitMirror.read()
+        usage.fiveHour.resetsAt = mirror?.fiveHour.resetsAt
+        usage.sevenDay.resetsAt = mirror?.sevenDay.resetsAt
         return usage
     }
 }

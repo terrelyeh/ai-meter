@@ -15,6 +15,11 @@ struct HiggsfieldStatus {
 ///
 /// 用絕對路徑而不是靠 PATH：從 LaunchAgent 啟動時 PATH 只有系統預設值，找不到 Homebrew。
 enum HiggsfieldSource {
+    typealias Account = AppConfig.Higgsfield.Account
+
+    /// 來自設定檔，由 AppConfig.bootstrap() 填入。
+    static var accounts: [Account] = AppConfig.Higgsfield().accounts
+
     static var candidatePaths: [String] {
         if let override = Override.path("AIMETER_HIGGSFIELD_BIN") { return [override] }
         return [
@@ -45,7 +50,12 @@ enum HiggsfieldSource {
         /// 服務層沒回應。實測這支 CLI 大約每五次會抖一次，
         /// 跟憑證過期必須分開講——不然使用者會被叫去重登一個根本沒壞的帳號。
         case unreachable
-        case commandFailed(status: Int32, output: String)
+        case commandFailed(status: Int32, output: String, login: String)
+        /// 這個帳號的憑證檔不存在。CLI 對「沒登入」印的訊息跟網路抖動一模一樣
+        ///（`request failed (no response received)`），只看文字分不出來。
+        case notLoggedIn(login: String)
+        /// 登入了但沒選 workspace，或選到別的帳號的 workspace。
+        case noWorkspace(command: String)
         /// CLI 正常結束（exit 0）卻吐出解不開的東西——那是輸出格式變了，不是憑證問題。
         /// 帶上實際輸出，下次格式再變時看訊息就知道變成什麼樣，不用再翻一次原始碼。
         case badOutput(output: String)
@@ -58,7 +68,11 @@ enum HiggsfieldSource {
                 return "執行 higgsfield 需要的 node 找不到"
             case .unreachable:
                 return "Higgsfield 服務暫時無回應"
-            case .commandFailed(let status, let output):
+            case .notLoggedIn:
+                return "這個帳號還沒登入"
+            case .noWorkspace:
+                return "這個帳號還沒選 workspace"
+            case .commandFailed(let status, let output, _):
                 let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
                 return trimmed.isEmpty ? "CLI 以狀態碼 \(status) 結束" : String(trimmed.prefix(160))
             case .badOutput(let output):
@@ -79,8 +93,12 @@ enum HiggsfieldSource {
                 return "把 node 所在的 bin 目錄加進 PATH，或重裝 CLI 讓它與 node 同目錄"
             case .unreachable:
                 return nil          // 自己會好，不要叫人去做任何事
-            case .commandFailed:
-                return "憑證可能過期了，跑 higgsfield auth login"
+            case .commandFailed(_, _, let login):
+                return "憑證可能過期了，跑 \(login)"
+            case .notLoggedIn(let login):
+                return login
+            case .noWorkspace(let command):
+                return command
             case .badOutput:
                 // 這裡曾經也叫人去重登。但 exit 0 代表 CLI 跟後端談成了，
                 // 憑證是好的——把人送去 auth login 只會浪費一輪。
@@ -131,6 +149,11 @@ enum HiggsfieldSource {
         "env: node:",
     ]
 
+    private static let workspaceMarkers = [
+        "No workspace selected",
+        "workspace_membership_required",
+    ]
+
     /// 實測看到的抖動訊息長這樣：`Error: request failed (no response received)`
     private static let transientMarkers = [
         "no response received",
@@ -148,11 +171,11 @@ enum HiggsfieldSource {
 
     /// CLI 對後端的呼叫會偶發失敗（實測 5 次中 1 次），所以短時間內重試幾次，
     /// 免得一次抖動就讓面板上的數字消失。
-    static func fetch(attempts: Int = 3) async throws -> HiggsfieldStatus {
+    static func fetch(_ account: Account, attempts: Int = 3) async throws -> HiggsfieldStatus {
         var lastError: Error = Failure.unreachable
         for attempt in 1...max(attempts, 1) {
             do {
-                return try runOnce()
+                return try runOnce(account)
             } catch let error as Failure where error.isTransient {
                 lastError = error
                 if attempt < attempts { try? await Task.sleep(for: .seconds(2)) }
@@ -161,7 +184,56 @@ enum HiggsfieldSource {
         throw lastError
     }
 
-    private static func runOnce() throws -> HiggsfieldStatus {
+    /// 一個帳號掛掉不該把另一個也拖下水，所以逐帳號回傳成敗。順序照設定檔。
+    /// 同時跑：一個帳號在重試時，另一個不必跟著等。
+    ///
+    /// ⚠️ 不要改成 withTaskGroup 回傳 (index, result)。實測 Swift 6.4.4 的 release
+    /// 最佳化會讓成功路徑的 index 錯掉（debug 正常），兩個帳號的餘額會隨機對調。
+    /// 現在帳號跟它的 Task 成對留在外面，配對完全不經過並行工作。
+    static func fetchAll() async -> [(account: Account, result: Result<HiggsfieldStatus, Error>)] {
+        let running = accounts.map { account in
+            (account: account, task: Task { try await fetch(account) })
+        }
+        var out: [(account: Account, result: Result<HiggsfieldStatus, Error>)] = []
+        for entry in running {
+            out.append((entry.account, await entry.task.result))
+        }
+        return out
+    }
+
+    // MARK: 帳號切換
+
+    /// 讓 CLI 改用這個帳號的登入。
+    ///
+    /// 兩個變數要一起換：config.json 存著目前選的 workspace，共用的話
+    /// 第二個帳號會拿第一個帳號的 workspace 去查，被 `workspace_membership_required` 擋下。
+    private static func environment(for account: Account) -> [String: String] {
+        guard let file = account.credentialsFile else { return [:] }
+        let path = (file as NSString).expandingTildeInPath
+        let dir = (path as NSString).deletingLastPathComponent
+        return [
+            "HIGGSFIELD_CREDENTIALS_PATH": path,
+            "HIGGSFIELD_CONFIG_PATH": (dir as NSString).appendingPathComponent("config.json"),
+        ]
+    }
+
+    /// 給使用者照抄的指令。一定要帶上帳號的環境變數——少了它，
+    /// 照著登入會蓋掉預設帳號的憑證。
+    private static func command(_ arguments: String, for account: Account) -> String {
+        let prefix = environment(for: account).sorted { $0.key > $1.key }
+            .map { "\($0.key)='\($0.value)' " }
+            .joined()
+        return "\(prefix)higgsfield \(arguments)"
+    }
+
+    private static func hasCredentials(_ account: Account) -> Bool {
+        let path = environment(for: account)["HIGGSFIELD_CREDENTIALS_PATH"]
+            ?? Override.path("HIGGSFIELD_CREDENTIALS_PATH")
+            ?? "\(NSHomeDirectory())/.config/higgsfield/credentials.json"
+        return FileManager.default.fileExists(atPath: path)
+    }
+
+    private static func runOnce(_ account: Account) throws -> HiggsfieldStatus {
         guard let executable = candidatePaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
             throw Failure.notInstalled
         }
@@ -171,6 +243,7 @@ enum HiggsfieldSource {
         process.arguments = ["account", "status", "--json"]
         process.environment = ProcessInfo.processInfo.environment
             .merging(["PATH": searchPath(for: executable)]) { _, new in new }
+            .merging(environment(for: account)) { _, new in new }
 
         let stdout = Pipe()
         let stderr = Pipe()
@@ -193,10 +266,21 @@ enum HiggsfieldSource {
             if Self.runtimeMarkers.contains(where: { combined.localizedCaseInsensitiveContains($0) }) {
                 throw Failure.missingRuntime
             }
+            if !hasCredentials(account) {
+                throw Failure.notLoggedIn(login: command("auth login", for: account))
+            }
+            if Self.workspaceMarkers.contains(where: { combined.localizedCaseInsensitiveContains($0) }) {
+                throw Failure.noWorkspace(
+                    command: "先跑 \(command("workspace list", for: account))，再用 workspace set <id> 選一個"
+                )
+            }
             if Self.transientMarkers.contains(where: { combined.localizedCaseInsensitiveContains($0) }) {
                 throw Failure.unreachable
             }
-            throw Failure.commandFailed(status: process.terminationStatus, output: combined)
+            throw Failure.commandFailed(
+                status: process.terminationStatus, output: combined,
+                login: command("auth login", for: account)
+            )
         }
         guard let payload = try? JSONDecoder().decode(Payload.self, from: outData) else {
             throw Failure.badOutput(output: String(data: outData, encoding: .utf8) ?? "")
