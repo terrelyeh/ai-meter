@@ -17,7 +17,7 @@ enum MenuBarSelection: String, CaseIterable, Identifiable {
         switch self {
         case .auto: return "自動（最緊要的）"
         case .claude: return "Claude Code"
-        case .codex: return "Codex"
+        case .codex: return "ChatGPT · Codex"
         case .openRouter: return "OpenRouter"
         case .higgsfield: return "Higgsfield"
         }

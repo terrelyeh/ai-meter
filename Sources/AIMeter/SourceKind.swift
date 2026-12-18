@@ -16,7 +16,9 @@ enum SourceKind: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .claudeCode: return "Claude Code"
-        case .codex: return "Codex"
+        // App 叫 ChatGPT，但這裡量的是 Codex 專屬的額度（limitId: codex）。
+        // 只寫 ChatGPT 會讓人以為涵蓋 Chat／Work 模式，那些不在這個數字裡。
+        case .codex: return "ChatGPT · Codex"
         case .openRouter: return "OpenRouter"
         case .higgsfield: return "Higgsfield"
         }

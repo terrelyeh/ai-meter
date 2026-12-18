@@ -148,6 +148,11 @@ extension 跑在沙盒裡，要跟主程式共用資料得靠 App Group entitlem
 
 讀不到鏡射檔不是錯誤，只是少了倒數；百分比照常顯示。
 
+鏡射檔只在 session 跑 statusline 時更新，所以隔了一個 5 小時窗沒開過 session，
+裡面的 `resets_at` 就已經過去了——這時倒數那一行不留白，改顯示
+「重置時間待下次 session 更新」。留白會被讀成「這東西壞了」，而它只是在等下一次 session。
+7 天窗的 `resets_at` 在好幾天後，撐得過同樣的空窗，所以這句幾乎只會出現在 5 小時窗那行。
+
 #### 為什麼不算 token
 
 `~/.claude/projects/**/*.jsonl` 有完整 token 紀錄，但那是 771 個檔、1.3 GB，
@@ -161,6 +166,30 @@ extension 跑在沙盒裡，要跟主程式共用資料得靠 App Group entitlem
 程式會用樣本自己的時間戳判斷，超過 15 分鐘就標示，不會把舊數字當現況。
 它是 Claude.app 的內部格式，沒有相容性承諾。
 
+#### 多帳號與命名
+
+statusline wrapper 每次執行時，會把用量連同**當下登入的帳號**寫到
+`~/.config/ai-meter/claude/<organizationUuid>.json`，一個帳號一個檔。面板自動列出所有出現過的帳號。
+取名字就在 `config.json` 加（沒取名的顯示 email）：
+
+```json
+"claudeCode": {
+  "enabled": true,
+  "accounts": [
+    { "label": "個人", "email": "me@example.com" },
+    { "label": "公司", "email": "me@company.example" }
+  ]
+}
+```
+
+順序就是顯示順序，選單列用第一個帳號的 7 天額度。齒輪選單的「編輯帳號名稱…」會打開這個檔，
+改完按「重新整理」生效。每個帳號的數字只在它自己的 Claude Code session 跑 statusline 時更新
+（桌面 App 登入的那個帳號另外有歷史檔，取較新的一份）。
+
+⚠️ **不要用各設定資料夾的 `rate-limits.json` 分帳號。** 那個檔不知道自己是誰的：舊版 wrapper
+讓所有帳號寫進同一份互相覆蓋，Orca 又會把它複製進每個 profile，實測個人帳號的資料夾裡是公司的數字。
+舊版 wrapper 重跑一次 `make setup-statusline` 就會升級。
+
 ---
 
 ### Codex
@@ -169,11 +198,14 @@ extension 跑在沙盒裡，要跟主程式共用資料得靠 App Group entitlem
 App 內附一支能用的 Rust binary，講 JSON-RPC over stdio：
 
 ```
-/Applications/ChatGPT.app/Contents/Resources/codex app-server
+/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex app-server
   → initialize          （必須等它回應）
   → initialized
   → account/rateLimits/read
 ```
+
+⚠️ **App 改版會搬動這支 binary。** 2026-12 從 `Resources/codex` 搬到 `Resources/codex-cli/bin/codex`，
+兩個位置都會找。App 在但找不到 binary 時，訊息會說「不在已知的位置」，不會叫人去重裝 App。
 
 ⚠️ **握手順序不能省。** 三行一次灌進去伺服器不會回你要的東西——實測會收到三行輸出但裡面沒有結果。
 必須等 `initialize` 的回應到了才送後面兩行。
@@ -237,6 +269,36 @@ App 內附一支能用的 Rust binary，講 JSON-RPC over stdio：
 實測這支 CLI 大約每五次失敗一次，訊息是 `Error: request failed (no response received)`。
 那是網路層抖動，**不是憑證過期**——所以會重試 3 次（間隔 2 秒），並把這類錯誤跟認證錯誤分開，
 不會叫你去跑一個沒必要的 `higgsfield auth login`。
+
+⚠️ **沒登入時 CLI 印的是同一句話**，所以另外檢查憑證檔在不在來區分。
+
+#### 多帳號
+
+CLI 一次只記一組登入，用環境變數指到另一組檔案就能並存。新增一個帳號：
+
+```bash
+mkdir -p ~/.config/higgsfield-2
+export HIGGSFIELD_CREDENTIALS_PATH=~/.config/higgsfield-2/credentials.json
+export HIGGSFIELD_CONFIG_PATH=~/.config/higgsfield-2/config.json
+higgsfield auth login
+higgsfield workspace list
+higgsfield workspace set <id>
+```
+
+再到 `config.json` 登記（第一筆不填 `credentialsFile` 就是 CLI 的預設登入）：
+
+```json
+"higgsfield": {
+  "enabled": true,
+  "accounts": [
+    { "label": "主帳號" },
+    { "label": "第二個", "credentialsFile": "~/.config/higgsfield-2/credentials.json", "warning": 300, "critical": 100 }
+  ]
+}
+```
+
+`warning`／`critical` 可省略（預設 1500／500）。CLI 的 `config.json` 存著選定的 workspace，
+**兩個帳號不能共用**，所以程式固定讀憑證檔旁邊的那一份。
 
 ---
 
@@ -321,7 +383,7 @@ macOS 自己的儲存空間指示器正是這個組合：條隨已使用量填�
 | Codex 各視窗 | 剩 ≤ 30% | 剩 ≤ 10% |
 | OpenRouter 帳號餘額 | < $15 | < $5 |
 | OpenRouter 單把 key | 剩 ≤ 25% | 剩 ≤ 10% |
-| Higgsfield credits | < 1500 | < 500 |
+| Higgsfield credits（可逐帳號設定） | < 1500 | < 500 |
 
 子項的警戒會往上冒泡，所以某把 key 快撞上限時，就算收起來也看得到。
 

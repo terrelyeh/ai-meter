@@ -39,43 +39,44 @@ enum Probe {
 
     private static func probeClaude() async {
         heading("Claude Code")
-        print("  來源 \(ClaudeCodeSource.path.path(percentEncoded: false))")
-        do {
-            let usage = try ClaudeCodeSource.read()
-            // 只在真的超額時才提。印 "超額 0%" 會讓人以為出事了。
-            let extra = (usage.extraUsage ?? 0) > 0 ? "  ·  超額 \(usage.extraUsage!)%" : ""
-            // 兩個都印：面板顯示剩餘，原始資料是已用，對照時兩邊都要看得到。
-            ok("5 小時窗 剩 \(100 - usage.fiveHour)%（已用 \(usage.fiveHour)%）"
-                + "  ·  7 天 剩 \(100 - usage.sevenDay)%（已用 \(usage.sevenDay)%）" + extra)
-            let age = Int(usage.age / 60)
-            let verdict = usage.isStale ? "⚠️ 已過期，Claude.app 可能沒在跑" : "新鮮"
-            ok("樣本時間 \(usage.sampledAt.formatted(date: .omitted, time: .standard))（\(age) 分鐘前，\(verdict)）")
-
-            print("  重置時間 \(ClaudeRateLimitMirror.path.path(percentEncoded: false))")
-            if let mirror = ClaudeRateLimitMirror.read() {
-                report("5 小時窗", mirror.fiveHour)
-                report("7 天", mirror.sevenDay)
-            } else {
-                bad("讀不到鏡射檔——還沒有 Claude Code session 跑過 statusline")
-                print("    → 開一個新的 Claude Code session；設定已指向 ~/.claude/statusline-mirror.sh")
+        print("  桌面 App 歷史 \(ClaudeCodeSource.path.path(percentEncoded: false))")
+        print("  各帳號快照 \(ClaudeSnapshot.directory.path(percentEncoded: false))")
+        for account in ClaudeCodeSource.readAll() {
+            let who = account.label.map { label in
+                label + (account.email.map { $0 == label ? "" : "（\($0)）" } ?? "")
+            } ?? "（不分帳號：還沒有帳號快照，跑 make setup-statusline 可分開）"
+            print("  \(who)")
+            switch account.result {
+            case .success(let usage):
+                report("5 小時窗", usage.fiveHour, in: usage)
+                report("7 天", usage.sevenDay, in: usage)
+                // 只在真的超額時才提。印 "超額 0%" 會讓人以為出事了。
+                if let extra = usage.extraUsage, extra > 0 { ok("超額 \(extra)%") }
+                ok("樣本時間 \(usage.sampledAt.formatted(date: .abbreviated, time: .standard))"
+                    + "（\(Refresher.relative(usage.age))前\(usage.isStale ? "，⚠️ 已過期" : "")）")
+            case .failure(let error):
+                bad(error.localizedDescription)
+                if let hint = (error as? ClaudeCodeSource.Failure)?.hint { print("    → \(hint)") }
             }
-        } catch {
-            bad(error.localizedDescription)
-            if let hint = (error as? ClaudeCodeSource.Failure)?.hint { print("    → \(hint)") }
         }
     }
 
-    private static func report(_ name: String, _ window: RateLimitWindow) {
-        guard let resetsAt = window.resetsAt else {
-            bad("\(name)：payload 裡沒有 resets_at")
+    private static func report(_ name: String, _ window: RateLimitWindow, in usage: ClaudeUsage) {
+        guard let used = window.usedPercentage else {
+            print("  · \(name) 沒有回報")
             return
         }
-        let countdown = window.timeUntilReset.map { Refresher.countdown($0) } ?? "已過"
-        ok("\(name) 重置於 \(resetsAt.formatted(date: .abbreviated, time: .shortened))（\(countdown) 後）")
+        if usage.isOutdated(window) {
+            print("  · \(name) 取樣後已重置，待下次 session 更新")
+            return
+        }
+        // 剩餘與已用都印：面板顯示剩餘，原始資料是已用，對照時兩邊都要看得到。
+        ok(String(format: "%@ 剩 %.0f%%（已用 %.0f%%）  ·  %@", name, max(0, 100 - used), used,
+                  Refresher.claudeResetDetail(window.timeUntilReset)))
     }
 
     private static func probeCodex() async {
-        heading("Codex")
+        heading("ChatGPT · Codex")
         let found = CodexSource.candidatePaths
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? "（找不到）"
         print("  CLI \(found) app-server")
@@ -129,12 +130,14 @@ enum Probe {
         let found = HiggsfieldSource.candidatePaths
             .first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? "（找不到）"
         print("  CLI \(found)")
-        do {
-            let status = try await HiggsfieldSource.fetch()
-            ok("\(status.credits) credits  ·  \(status.plan) 方案  ·  \(status.email)")
-        } catch {
-            bad(error.localizedDescription)
-            if let hint = (error as? HiggsfieldSource.Failure)?.hint { print("    → \(hint)") }
+        for entry in await HiggsfieldSource.fetchAll() {
+            switch entry.result {
+            case .success(let status):
+                ok("\(entry.account.label) 剩 \(status.credits) credits  ·  \(status.plan) 方案  ·  \(status.email)")
+            case .failure(let error):
+                bad("\(entry.account.label)：\(error.localizedDescription)")
+                if let hint = (error as? HiggsfieldSource.Failure)?.hint { print("    → \(hint)") }
+            }
         }
     }
 }

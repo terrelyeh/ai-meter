@@ -114,6 +114,14 @@ struct PanelView: View {
 
             Divider()
 
+            // 帳號名稱、順序、警戒值都在這個檔。改完按「重新整理」就生效。
+            Button("編輯帳號名稱…（改完按重新整理）") {
+                NSWorkspace.shared.open(
+                    [AppConfig.path],
+                    withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
+                    configuration: NSWorkspace.OpenConfiguration()
+                )
+            }
             Toggle("桌面面板", isOn: $refresher.desktopPanelVisible)
             Toggle("開機啟動", isOn: $launchAtLogin)
                 .onChange(of: launchAtLogin) { _, enabled in

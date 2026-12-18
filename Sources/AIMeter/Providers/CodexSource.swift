@@ -42,10 +42,15 @@ struct CodexStatus {
 enum CodexSource {
     static var candidatePaths: [String] {
         if let override = Override.path("AIMETER_CODEX_BIN") { return [override] }
-        return [
-            "/Applications/ChatGPT.app/Contents/Resources/codex",
-            "\(NSHomeDirectory())/Applications/ChatGPT.app/Contents/Resources/codex",
-        ]
+        // App 改版會搬動這支程式（2026-12 實測：從 Resources/codex 搬進 codex-cli/bin/）。
+        // 新位置排前面，舊位置留著給還沒更新 App 的人。
+        return appPaths.flatMap { app in
+            ["codex-cli/bin/codex", "codex"].map { "\(app)/Contents/Resources/\($0)" }
+        }
+    }
+
+    private static var appPaths: [String] {
+        ["/Applications/ChatGPT.app", "\(NSHomeDirectory())/Applications/ChatGPT.app"]
     }
 
     /// 只呼叫唯讀的方法。account/rateLimitResetCredit/consume 會花掉一張重置額度、
@@ -55,6 +60,9 @@ enum CodexSource {
 
     enum Failure: LocalizedError {
         case notInstalled
+        /// App 在，但裡面的 codex 不在已知的位置——App 改版搬家了。
+        /// 跟「沒裝」分開講，不然使用者會去重裝一個明明好好的 App。
+        case binaryMoved
         case noResponse
         /// 收到回應了，但裡面還沒有額度資料。
         ///
@@ -66,7 +74,8 @@ enum CodexSource {
 
         var errorDescription: String? {
             switch self {
-            case .notInstalled: return "找不到 ChatGPT.app 裡的 codex"
+            case .notInstalled: return "找不到 ChatGPT.app"
+            case .binaryMoved: return "ChatGPT.app 裡的 codex 不在已知的位置"
             case .noResponse: return "codex app-server 沒有回應"
             case .notReady: return "codex 還沒回報額度資料"
             case .badOutput: return "codex 回應格式不符預期"
@@ -76,6 +85,7 @@ enum CodexSource {
         var hint: String? {
             switch self {
             case .notInstalled: return "需要安裝 ChatGPT 桌面 App"
+            case .binaryMoved: return "App 可能改版了，需要更新 AI Meter 裡的路徑"
             // 這兩種自己會好，不要叫人去做任何事。
             case .noResponse, .notReady: return nil
             case .badOutput: return "ChatGPT App 可能需要重新登入"
@@ -85,7 +95,7 @@ enum CodexSource {
         var isTransient: Bool {
             switch self {
             case .noResponse, .notReady: return true
-            case .notInstalled, .badOutput: return false
+            case .notInstalled, .binaryMoved, .badOutput: return false
             }
         }
     }
@@ -133,7 +143,8 @@ enum CodexSource {
 
     private static func once() throws -> CodexStatus {
         guard let executable = candidatePaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
-            throw Failure.notInstalled
+            let appExists = appPaths.contains { FileManager.default.fileExists(atPath: $0) }
+            throw appExists ? Failure.binaryMoved : Failure.notInstalled
         }
         let payload = try query(executable: executable)
 

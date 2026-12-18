@@ -20,10 +20,23 @@ struct RateLimitWindow {
     }
 }
 
-struct RateLimitMirror {
+struct RateLimitMirror: Decodable {
     var fiveHour: RateLimitWindow
     var sevenDay: RateLimitWindow
     var capturedAt: Date
+
+    init(from decoder: Decoder) throws {
+        let payload = try ClaudeRateLimitMirror.Payload(from: decoder)
+        fiveHour = RateLimitWindow(
+            usedPercentage: payload.five_hour?.used_percentage,
+            resetsAt: payload.five_hour?.resets_at?.date
+        )
+        sevenDay = RateLimitWindow(
+            usedPercentage: payload.seven_day?.used_percentage,
+            resetsAt: payload.seven_day?.resets_at?.date
+        )
+        capturedAt = Date(timeIntervalSince1970: payload.captured_at ?? 0)
+    }
 }
 
 enum ClaudeRateLimitMirror {
@@ -39,7 +52,7 @@ enum ClaudeRateLimitMirror {
     ///
     /// 所以：數字一律用 Double 接；resets_at 兩種格式都接
     /// （statusline 腳本把它當 epoch 秒數算，但也可能是 ISO 字串）。
-    private struct Window: Decodable {
+    fileprivate struct Window: Decodable {
         var used_percentage: Double?
         var resets_at: FlexibleDate?
 
@@ -56,13 +69,13 @@ enum ClaudeRateLimitMirror {
         }
     }
 
-    private struct Payload: Decodable {
+    fileprivate struct Payload: Decodable {
         var five_hour: Window?
         var seven_day: Window?
         var captured_at: Double?
     }
 
-    private struct FlexibleDate: Decodable {
+    fileprivate struct FlexibleDate: Decodable {
         var date: Date?
 
         init(from decoder: Decoder) throws {
@@ -83,21 +96,8 @@ enum ClaudeRateLimitMirror {
 
     /// 沒有鏡射檔就回 nil，呼叫端當「這次沒有倒數資訊」處理即可。
     static func read() -> RateLimitMirror? {
-        guard let data = try? Data(contentsOf: path),
-              let payload = try? JSONDecoder().decode(Payload.self, from: data)
-        else { return nil }
-
-        return RateLimitMirror(
-            fiveHour: RateLimitWindow(
-                usedPercentage: payload.five_hour?.used_percentage,
-                resetsAt: payload.five_hour?.resets_at?.date
-            ),
-            sevenDay: RateLimitWindow(
-                usedPercentage: payload.seven_day?.used_percentage,
-                resetsAt: payload.seven_day?.resets_at?.date
-            ),
-            capturedAt: Date(timeIntervalSince1970: payload.captured_at ?? 0)
-        )
+        guard let data = try? Data(contentsOf: path) else { return nil }
+        return try? JSONDecoder().decode(RateLimitMirror.self, from: data)
     }
 }
 
